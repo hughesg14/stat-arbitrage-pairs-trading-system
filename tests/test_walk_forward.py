@@ -1,4 +1,4 @@
-from src.execution.walk_forward import WalkForward
+from src.evaluation.walk_forward import WalkForward
 import pandas as pd
 import numpy as np
 
