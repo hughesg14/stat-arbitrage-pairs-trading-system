@@ -22,8 +22,10 @@ class MarketDataLoader:
         )
 
         df = self._clean(df)
-        df.columns = [col.lower() for col in df.columns]
+        df.columns = df.columns.get_level_values(0)
         df["ticker"] = ticker
+
+        return df
 
     def load_multiple(self, tickers: list[str], start: str, end: str) -> pd.DataFrame:
         """
