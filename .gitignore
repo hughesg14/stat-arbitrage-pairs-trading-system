@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+venv/
+.env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data (CRITICAL)
+data/raw/
+data/processed/
+data/cache/
+
+# Backtest outputs
+backtests/results/
+results/
+outputs/
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Pickle / model artifacts (optional but recommended early)
+*.pkl
+*.joblib
