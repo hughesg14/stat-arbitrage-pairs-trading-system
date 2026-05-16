@@ -17,6 +17,7 @@ multitasking==0.0.13
 numpy==2.4.5
 packaging==26.2
 pandas==3.0.3
+patsy==1.0.2
 peewee==4.0.5
 pillow==12.2.0
 platformdirs==4.9.6
@@ -33,6 +34,7 @@ scipy==1.17.1
 seaborn==0.13.2
 six==1.17.0
 soupsieve==2.8.3
+statsmodels==0.14.6
 threadpoolctl==3.6.0
 typing_extensions==4.15.0
 urllib3==2.7.0
