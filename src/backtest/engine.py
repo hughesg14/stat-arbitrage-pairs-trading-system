@@ -9,13 +9,16 @@ class MeanReversionBacktest:
 
     def run(self, spread: pd.Series, zscore: pd.Series):
 
+        positions = []
         position = 0
         pnl = []
 
         for i in range(1, len(spread)):
 
             z = zscore.iloc[i]
-            ret = spread.iloc[i] - spread.iloc[i-1]
+            ret = position * (
+                spread.iloc[i] - spread.iloc[i-1]
+            ) / spread.std()  # Return of the spread
 
             if position == 0:
                 if z > self.entry_z:
@@ -26,7 +29,8 @@ class MeanReversionBacktest:
             elif abs(z) < self.exit_z:
                 position = 0  # Exit position
 
+            positions.append(position)
             pnl.append(position * ret)
 
-        return pd.Series(pnl, index=spread.index[1:])
+        return pd.Series(pnl, index=spread.index[1:]), pd.Series(positions, index=spread.index[1:])
     

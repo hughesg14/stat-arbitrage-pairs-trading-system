@@ -7,11 +7,11 @@ zscore = (spread - spread.mean()) / spread.std()
 
 engine = MeanReversionBacktest(entry_z=2.0)
 
-pnl1 = engine.run(spread, zscore)
+pnl1 = engine.run(spread, zscore)[0]
 
 print(pnl1.head())
 print(pnl1.sum(), pnl1.abs().mean())
 
-pnl2 = engine.run(spread, zscore)
+pnl2 = engine.run(spread, zscore)[0]
 
 print((pnl1 == pnl2).all())
