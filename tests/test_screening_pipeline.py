@@ -37,8 +37,7 @@ for pair in top_pairs:
 
     spread, beta_series = rolling_model.compute_spread(x, y)
 
-    spread = (spread - spread.mean()) / spread.std()
-    spreads[pair] = spread.diff().dropna()
+    spreads[pair] = spread
 
 bt = MultiPairBacktest(cost=0.0005)
 
