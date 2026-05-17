@@ -6,7 +6,7 @@ from statsmodels.api import OLS, add_constant
 class PairScreener:
 
     def correlation(self, x: pd.Series, y: pd.Series):
-        return x.corr(y)
+        return float(x.corr(y))
     
     def cointegration_test(self, x:pd.Series, y: pd.Series):
 

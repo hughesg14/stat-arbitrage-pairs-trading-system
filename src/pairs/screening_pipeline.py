@@ -15,7 +15,7 @@ class PairScreeningPipeline:
         beta = self.model.fit_hedge_ratio(y, x)
         spread = self.model.calculate_spread(y, x)
 
-        corr = self.screener.cointegration_test(x, y)
+        corr = self.screener.correlation(x, y)
         coint = self.screener.cointegration_test(x, y)
         hl = self.screener.half_life(spread)
 
@@ -37,8 +37,12 @@ class PairScreeningPipeline:
 
             metrics = self.evaluate_pair(x, y)
 
-            metrics["pair"] = f"{a}-{b}"
-
-            results.append(metrics)
+            results.append({
+                "pair": f"{a}-{b}",
+                "correlation": float(metrics["correlation"]),
+                "pvalue": float(metrics["pvalue"]),
+                "half_life": float(metrics["half_life"]),
+                "beta": float(metrics["beta"])
+            })
 
         return pd.DataFrame(results)
