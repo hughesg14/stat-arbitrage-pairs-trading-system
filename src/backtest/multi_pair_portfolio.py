@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+from typing import Optional
 
 class MultiPairBacktest:
     """
@@ -13,7 +14,8 @@ class MultiPairBacktest:
                  entry_z: float = 2.0,
                  exit_z: float = 0.5,
                  signal_window: int = 60,
-                 target_vol: float = 0.01
+                 target_vol: float = 0.01,
+                 regime_threshold: float = 0.6
             ):
         self.cost = cost
         self.initial_capital = initial_capital
@@ -22,6 +24,7 @@ class MultiPairBacktest:
         self.exit_z = exit_z
         self.signal_window = signal_window
         self.target_vol = target_vol
+        self.regime_threshold = regime_threshold
 
     # ----------------------------------------------------------------------
     # Signal generation
@@ -64,7 +67,12 @@ class MultiPairBacktest:
     # Single-pair PnL
     # ---------------------------------------------------------------
 
-    def run_pair(self, spread: pd.Series, capital_per_pair: float) -> pd.Series:
+    def run_pair(
+            self,
+            spread: pd.Series,
+            capital_per_pair: float,
+            regime_proba: Optional[pd.Series] = None
+        ) -> pd.Series:
         """
         Compute per-period dollar PnL for a single spread, sized to
         target a fized daily dollar volatility.
@@ -73,12 +81,19 @@ class MultiPairBacktest:
         ----------
         spread           : spread series (y - beta*x - intercept)
         capital_per_pair : dollar capital allocated to this pair
-
+        regime_proba : optional P(mean-reverting) Series.
+                        Positions are gated when provided.
+        
         Returns
         -------
         pd.Series - daily dollar PnL, scaled to capital
         """
         signal = self.compute_signals(spread)
+
+        if regime_proba is not None:
+            aligned = regime_proba.reindex(signal.index).fillna(0)
+            gate = (aligned >= self.regime_threshold).astype(int)
+            signal = signal * gate
 
         spread_changes = spread.diff().fillna(0)
 
@@ -109,7 +124,11 @@ class MultiPairBacktest:
     # Portfolio combination
     # ------------------------------------------------------------
 
-    def run_portfolio(self, spreads: dict[str, pd.Series]):
+    def run_portfolio(
+            self,
+            spreads: dict[str, pd.Series],
+            regime_probas: Optional[dict[str, pd.Series]] = None
+        ):
         """
         Combine per-pair dollar PnL into a portfolio equity curve.
  
@@ -128,11 +147,11 @@ class MultiPairBacktest:
         print(f"  Capital per pair : £{capital_per_pair:,.2f}  "
               f"({n_pairs} pairs, target vol {self.target_vol:.1%}/day)")
 
+        pnl_dict = {}
+        for name, spread in spreads.items():
+            rp = regime_probas.get(name) if regime_probas else None
+            pnl_dict[name] = self.run_pair(spread, capital_per_pair, rp)
 
-        pnl_dict = {
-            name: self.run_pair(spread, capital_per_pair)
-            for name, spread in spreads.items()
-        }
         pnl_df = pd.concat(pnl_dict, axis=1).fillna(0)
  
         # Portfolio PnL = sum of dollar PnLs (all on same scale)
