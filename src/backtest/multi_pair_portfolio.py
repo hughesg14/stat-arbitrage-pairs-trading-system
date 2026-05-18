@@ -2,73 +2,144 @@ import numpy as np
 import pandas as pd
 
 class MultiPairBacktest:
+    """
+    Multi-pair mean-reversion portfolio backtester.
+    """
 
-    def __init__(self, cost=0.0005):
+    def __init__(self,
+                 cost: float = 0.0005,
+                 initial_capital: float = 100_000,
+                 vol_window: int = 60,
+                 entry_z: float = 2.0,
+                 exit_z: float = 0.5,
+                 signal_window: int = 60,
+                 target_vol: float = 0.01
+            ):
         self.cost = cost
+        self.initial_capital = initial_capital
+        self.vol_window = vol_window
+        self.entry_z = entry_z
+        self.exit_z = exit_z
+        self.signal_window = signal_window
+        self.target_vol = target_vol
 
-    def compute_signals(self, spread, entry_z=2.0, exit_z=0.5, window=60):
+    # ----------------------------------------------------------------------
+    # Signal generation
+    # ----------------------------------------------------------------------
 
-        rolling_mean = spread.rolling(window).mean()
-        rolling_std = spread.rolling(window).std()
+    def compute_signals(self, spread: pd.Series) -> pd.Series:
+        """
+        Generate position series from a spread using rolling z-score.
+        Position is carried forward (hold) when between entry and exit thresholds.
+        """
 
-        z_score = (spread - rolling_mean) / rolling_std
-        z_score = z_score.fillna(0)
+        rolling_mean = spread.rolling(self.signal_window).mean()
+        rolling_std = spread.rolling(self.signal_window).std()
+
+        zscore = (spread - rolling_mean) / rolling_std
+        zscore = zscore.fillna(0)
 
         position = np.zeros(len(spread))
 
         for t in range(1, len(spread)):
+            z = zscore.iloc[t]
 
-            if z_score.iloc[t] > entry_z:
-                position[t] = -1
-
-            elif z_score.iloc[t] < -entry_z:
-                position[t] = 1
-
-            elif abs(z_score.iloc[t]) < exit_z:
+            if zscore.iloc[t - 1] == 0 and position[t - 1] == 0:
                 position[t] = 0
-
+            elif position[t - 1] == 0:
+                if z > self.entry_z:
+                    position[t] = -1
+                elif z < -self.entry_z:
+                    position[t] = 1
+                else:
+                    position[t] = 0
+            elif abs(z) < self.exit_z:
+                position[t] = 0        # exit: mean-reversion complete
             else:
-                position[t] = position[t - 1]
+                position[t] = position[t -1]    # hold
+        
+        return pd.Series(position, index=spread.index, name="position")
 
-        return pd.Series(position, index=spread.index)
+    # ---------------------------------------------------------------
+    # Single-pair PnL
+    # ---------------------------------------------------------------
 
-    def run_pair(self, spread):
+    def run_pair(self, spread: pd.Series, capital_per_pair: float) -> pd.Series:
+        """
+        Compute per-period dollar PnL for a single spread, sized to
+        target a fized daily dollar volatility.
 
-        pos = self.compute_signals(spread)
+        Parameters
+        ----------
+        spread           : spread series (y - beta*x - intercept)
+        capital_per_pair : dollar capital allocated to this pair
 
-        returns = spread.diff().fillna(0)
+        Returns
+        -------
+        pd.Series - daily dollar PnL, scaled to capital
+        """
+        signal = self.compute_signals(spread)
 
-        pnl = pos.shift(1) * returns
+        spread_changes = spread.diff().fillna(0)
 
-        turnover = abs(pos.diff().fillna(0))
-
-        pnl -= self.cost * turnover
-
-        return pnl
-
-    def run_portfolio(self, spreads):
-
-        pnls = {}
-        vol = {}
-
-        for name, spread in spreads.items():
-
-            pnl = self.run_pair(spread)
-
-            pnls[name] = pnl
-
-            vol[name] = pnl.std()
-
-        # compute inverse volatility weights
-        inv_vol = {k: 1 / v for k, v in vol.items() if v > 0}
-
-        total = sum(inv_vol.values())
-        weights = {k: v / total for k, v in inv_vol.items()}
-
-        # align and combine
-        portfolio_pnl = sum(
-            weights[name] * pnls[name]
-            for name in pnls
+        # Rolling vol of spread changes, estimated using past data
+        spread_vol = (
+            spread_changes.rolling(self.vol_window)
+            .std()
+            .shift(1)
         )
 
-        return portfolio_pnl
+        # Target daily dollar vol for this pair
+        target_dollar_vol = self.target_vol * capital_per_pair
+
+        # Position size scales +- 1 signal into dollar normal
+        position_size = target_dollar_vol / spread_vol.replace(0, np.nan)
+        position_size = position_size.fillna(0)
+
+        dollar_pos = (signal * position_size).shift(1).fillna(0)
+
+        pnl = dollar_pos * spread_changes
+
+        turnover = dollar_pos.diff().abs().fillna(0)
+        pnl -= self.cost * turnover
+
+        return pnl.rename("pnl")
+    
+    # ------------------------------------------------------------
+    # Portfolio combination
+    # ------------------------------------------------------------
+
+    def run_portfolio(self, spreads: dict[str, pd.Series]):
+        """
+        Combine per-pair dollar PnL into a portfolio equity curve.
+ 
+        Returns
+        -------
+        portfolio_returns : pd.Series  — fractional returns vs initial_capital
+        equity_curve      : pd.Series  — dollar equity curve
+        pnl_df            : pd.DataFrame — individual pair dollar PnL columns
+        allocation        : dict - capital allocated per pair
+        """
+        n_pairs = len(spreads)
+        capital_per_pair = self.initial_capital / n_pairs
+
+        allocation = {name: capital_per_pair for name in spreads}
+
+        print(f"  Capital per pair : £{capital_per_pair:,.2f}  "
+              f"({n_pairs} pairs, target vol {self.target_vol:.1%}/day)")
+
+
+        pnl_dict = {
+            name: self.run_pair(spread, capital_per_pair)
+            for name, spread in spreads.items()
+        }
+        pnl_df = pd.concat(pnl_dict, axis=1).fillna(0)
+ 
+        # Portfolio PnL = sum of dollar PnLs (all on same scale)
+        portfolio_pnl = pnl_df.sum(axis=1)
+ 
+        # Fractional returns and equity curve
+        portfolio_returns = portfolio_pnl / self.initial_capital
+        equity_curve = self.initial_capital * (1 + portfolio_returns).cumprod()
+ 
+        return portfolio_returns, equity_curve, pnl_df, allocation

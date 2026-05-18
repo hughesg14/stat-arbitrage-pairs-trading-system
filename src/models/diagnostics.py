@@ -1,53 +1,32 @@
 import numpy as np
 import pandas as pd
-from statsmodels.tsa.stattools import adfuller
+
+from src.utils.stats import half_life, adf_test
+
+
+
 
 class SpreadDiagnostics:
 
-    def adf_test(self, spread: pd.Series):
-        """
-        Perform the Augmented Dickey-Fuller test for stationarity.
-        """
+    def adf_test(self, spread: pd.Series) -> dict:
+        """Delegates to utils.stats.adf_test."""
+        return adf_test(spread)
 
-        result = adfuller(spread.dropna())
-
-        return {
-            "adf_statistic": result[0],
-            "p_value": result[1],
-            "n_lags": result[2],
-            "n_obs": result[3],
-            "critical_values": result[4],
-            "stationary": "Stationary" if result[1] < 0.05 else "Non-Stationary"
-        }
+    def half_life(self, spread: pd.Series) -> float:
+        """Delegates to utils.stats.half_life"""
+        return half_life(spread)
     
-    def half_life(self, spread: pd.Series):
+    def rolling_beta(self, y: pd.Series, x: pd.Series, window: int = 60) -> pd.Series:
         """
-        Estimate mean reversion speed via OU approx..
+        Rolling OLS beta of y ~ x over a fixed lookback window.
+        Diagnostics-specific (not shared).
         """
-
-        s = spread.dropna()
-        lagged = s.shift(1).dropna()
-        delta = (s - lagged).dropna()
-
-        lagged = lagged.loc[delta.index]
-
-        beta = np.polyfit(lagged, delta, 1)[0]
-
-        if beta >=0:
-            return np.inf  # Non-mean reverting
-        
-        half_life = -np.log(2) / beta
-
-        return half_life
-
-    def rolling_beta(self, y:pd.Series, x: pd.Series, window: int = 60):
-
         betas = []
 
         for i in range(window, len(y)):
-            y_slice = y.iloc[i-window:i]
-            x_slice = x.iloc[i-window:i]
+            y_slice = y.iloc[i - window:i]
+            x_slice = x.iloc[i - window:i]
             beta = np.polyfit(x_slice, y_slice, 1)[0]
             betas.append(beta)
-
-        return pd.Series(betas, index=y.index[window:])
+        
+        return pd.Series(betas, index=y.index[window:], name="rolling_beta")
