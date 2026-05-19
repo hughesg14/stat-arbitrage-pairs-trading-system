@@ -3,23 +3,26 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
-test.py
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+
 # Virtual environments
 venv/
 .env/
+env/
+.venv/
 
 # Jupyter
 .ipynb_checkpoints/
+*.ipynb
 
-# Data (CRITICAL)
-data/raw/
-data/processed/
+# Data
 data/cache/
-
-# Backtest outputs
-backtests/results/
-results/
-outputs/
+*.csv
+*.parquet
 
 # Logs
 *.log
@@ -31,7 +34,29 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+*.swp
 
-# Pickle / model artifacts (optional but recommended early)
+.env
+secrets.py
+
+# Compiled outputs
+*.so
+*.pyd
+
+# pytest cache
+.pytest_cache/
+pytest.ini
+
+# Model outputs / serialised objects
 *.pkl
+*.pickle
 *.joblib
+
+# Report build artifacts
+report/*.aux
+report/*.log
+report/*.toc
+report/*.out
+report/*.fls
+report/*.fdb_latexmk
+report/*.synctex.gz
