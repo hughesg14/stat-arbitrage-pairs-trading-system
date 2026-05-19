@@ -200,7 +200,8 @@ bt = MultiPairBacktest(
     vol_window=ROLLING_WINDOW,
     signal_window=ROLLING_WINDOW,
     target_vol=TARGET_VOL,
-    regime_threshold=HMM_THRESHOLD
+    regime_threshold=HMM_THRESHOLD,
+    max_scale=3.0
 )
 metrics = PerformanceMetrics()
  

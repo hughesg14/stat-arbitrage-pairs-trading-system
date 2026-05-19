@@ -18,7 +18,8 @@ class MultiPairBacktest:
                  exit_z: float = 0.5,
                  signal_window: int = 60,
                  target_vol: float = 0.01,
-                 regime_threshold: float = 0.5
+                 regime_threshold: float = 0.5,
+                 max_scale: float = 3.0
             ):
         self.cost = cost
         self.initial_capital = initial_capital
@@ -28,6 +29,7 @@ class MultiPairBacktest:
         self.signal_window = signal_window
         self.target_vol = target_vol
         self.regime_threshold = regime_threshold
+        self.max_scale = max_scale
 
     # ----------------------------------------------------------------------
     # Signal generation
@@ -40,15 +42,13 @@ class MultiPairBacktest:
         exit_z_series: Optional[pd.Series] = None
     ) -> pd.Series:
         """
-        Generate ±1 / 0 position signal from rolling z-score.
+        Generate continuous position signal.
  
         Parameters
         ----------
         spread : spread series
-        entry_z_series : optional adaptive entry thresholds (pd.Series).
-                         If None, uses fixed self.entry_z.
-        exit_z_series : optional adaptive exit thresholds (pd.Series).
-                         If None, uses fixed self.exit_z.
+        entry_z_series : optional adaptive entry thresholds.
+        exit_z_series : optional adaptive exit thresholds.
         """
         rolling_mean = spread.rolling(self.signal_window).mean()
         rolling_std = spread.rolling(self.signal_window).std()
@@ -56,7 +56,8 @@ class MultiPairBacktest:
         zscore = (spread - rolling_mean) / rolling_std
         zscore = zscore.fillna(0)
  
-        position = np.zeros(len(spread))
+        signal = np.zeros(len(spread))
+        direction = 0
  
         for t in range(1, len(spread)):
             z = zscore.iloc[t]
@@ -67,21 +68,32 @@ class MultiPairBacktest:
             xz = (float(exit_z_series.iloc[t])
                   if exit_z_series is not None else self.exit_z)
  
-            if zscore.iloc[t - 1] == 0 and position[t - 1] == 0:
-                position[t] = 0
-            elif position[t - 1] == 0:
+            if zscore.iloc[t - 1] == 0 and direction == 0:
+                signal[t] = 0.0
+                continue
+
+            if direction == 0:
                 if z > ez:
-                    position[t] = -1
+                    direction = -1
+                    strength = min(abs(z) / ez, self.max_scale)
+                    signal[t] = direction * strength
                 elif z < -ez:
-                    position[t] = 1
+                    direction = 1
+                    strength = min(abs(z) / ez, self.max_scale)
+                    signal[t] = direction * strength
                 else:
-                    position[t] = 0
-            elif abs(z) < xz:
-                position[t] = 0
+                    signal[t] = 0.0
+
+
             else:
-                position[t] = position[t - 1]
+                if abs(z) < xz:
+                    direction = 0
+                    signal[t] = 0.0
+                else:
+                    strength = min(abs(z) / ez, self.max_scale)
+                    signal[t] = direction * strength
  
-        return pd.Series(position, index=spread.index, name="position")
+        return pd.Series(signal, index=spread.index, name="signal")
     
     # ---------------------------------------------------------------
     # Single-pair PnL
@@ -115,7 +127,7 @@ class MultiPairBacktest:
  
         if regime_proba is not None:
             aligned = regime_proba.reindex(signal.index).fillna(0)
-            gate = (aligned >= self.regime_threshold).astype(int)
+            gate = (aligned >= self.regime_threshold).astype(float)
             signal = signal * gate
  
         spread_changes = spread.diff().fillna(0)
@@ -171,10 +183,9 @@ class MultiPairBacktest:
             rp = regime_probas.get(name) if regime_probas else None
  
             # Resolve adaptive thresholds
-            if isinstance(adaptive_thresholds, dict):
-                at = adaptive_thresholds.get(name)
-            else:
-                at = adaptive_thresholds
+            at = (adaptive_thresholds.get(name)
+                  if isinstance(adaptive_thresholds, dict)
+                  else adaptive_thresholds)
  
             pnl_dict[name] = self.run_pair(spread, capital_per_pair, rp, at)
  
