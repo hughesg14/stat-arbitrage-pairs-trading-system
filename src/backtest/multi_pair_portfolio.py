@@ -1,6 +1,9 @@
 import numpy as np
 import pandas as pd
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.models.adaptive_thresholds import AdaptiveThresholds
 
 class MultiPairBacktest:
     """
@@ -15,7 +18,7 @@ class MultiPairBacktest:
                  exit_z: float = 0.5,
                  signal_window: int = 60,
                  target_vol: float = 0.01,
-                 regime_threshold: float = 0.6
+                 regime_threshold: float = 0.5
             ):
         self.cost = cost
         self.initial_capital = initial_capital
@@ -30,94 +33,109 @@ class MultiPairBacktest:
     # Signal generation
     # ----------------------------------------------------------------------
 
-    def compute_signals(self, spread: pd.Series) -> pd.Series:
+    def compute_signals(
+        self,
+        spread: pd.Series,
+        entry_z_series: Optional[pd.Series] = None,
+        exit_z_series: Optional[pd.Series] = None
+    ) -> pd.Series:
         """
-        Generate position series from a spread using rolling z-score.
-        Position is carried forward (hold) when between entry and exit thresholds.
+        Generate ±1 / 0 position signal from rolling z-score.
+ 
+        Parameters
+        ----------
+        spread : spread series
+        entry_z_series : optional adaptive entry thresholds (pd.Series).
+                         If None, uses fixed self.entry_z.
+        exit_z_series : optional adaptive exit thresholds (pd.Series).
+                         If None, uses fixed self.exit_z.
         """
-
         rolling_mean = spread.rolling(self.signal_window).mean()
         rolling_std = spread.rolling(self.signal_window).std()
-
+ 
         zscore = (spread - rolling_mean) / rolling_std
         zscore = zscore.fillna(0)
-
+ 
         position = np.zeros(len(spread))
-
+ 
         for t in range(1, len(spread)):
             z = zscore.iloc[t]
-
+ 
+            # Resolve threshold for this bar
+            ez = (float(entry_z_series.iloc[t])
+                  if entry_z_series is not None else self.entry_z)
+            xz = (float(exit_z_series.iloc[t])
+                  if exit_z_series is not None else self.exit_z)
+ 
             if zscore.iloc[t - 1] == 0 and position[t - 1] == 0:
                 position[t] = 0
             elif position[t - 1] == 0:
-                if z > self.entry_z:
+                if z > ez:
                     position[t] = -1
-                elif z < -self.entry_z:
+                elif z < -ez:
                     position[t] = 1
                 else:
                     position[t] = 0
-            elif abs(z) < self.exit_z:
-                position[t] = 0        # exit: mean-reversion complete
+            elif abs(z) < xz:
+                position[t] = 0
             else:
-                position[t] = position[t -1]    # hold
-        
+                position[t] = position[t - 1]
+ 
         return pd.Series(position, index=spread.index, name="position")
-
+    
     # ---------------------------------------------------------------
     # Single-pair PnL
     # ---------------------------------------------------------------
 
     def run_pair(
-            self,
-            spread: pd.Series,
-            capital_per_pair: float,
-            regime_proba: Optional[pd.Series] = None
-        ) -> pd.Series:
+        self,
+        spread: pd.Series,
+        capital_per_pair: float,
+        regime_proba: Optional[pd.Series] = None,
+        adaptive_thresholds: Optional["AdaptiveThresholds"] = None
+    ) -> pd.Series:
         """
-        Compute per-period dollar PnL for a single spread, sized to
-        target a fized daily dollar volatility.
-
+        Compute per-period dollar PnL for a single spread.
+ 
         Parameters
         ----------
-        spread           : spread series (y - beta*x - intercept)
-        capital_per_pair : dollar capital allocated to this pair
-        regime_proba : optional P(mean-reverting) Series.
-                        Positions are gated when provided.
-        
-        Returns
-        -------
-        pd.Series - daily dollar PnL, scaled to capital
+        spread : spread
+        capital_per_pair : dollar capital
+        regime_proba : optional P(mean-reverting) gate
+        adaptive_thresholds : optional AdaptiveThresholds instance.
+                               When provided, computes and uses time-varying
+                               entry/exit thresholds scaled by rolling half-life.
         """
-        signal = self.compute_signals(spread)
-
+        if adaptive_thresholds is not None:
+            entry_z_s, exit_z_s, _ = adaptive_thresholds.compute(spread)
+        else:
+            entry_z_s, exit_z_s = None, None
+ 
+        signal = self.compute_signals(spread, entry_z_s, exit_z_s)
+ 
         if regime_proba is not None:
             aligned = regime_proba.reindex(signal.index).fillna(0)
             gate = (aligned >= self.regime_threshold).astype(int)
             signal = signal * gate
-
+ 
         spread_changes = spread.diff().fillna(0)
-
-        # Rolling vol of spread changes, estimated using past data
+ 
         spread_vol = (
-            spread_changes.rolling(self.vol_window)
+            spread_changes
+            .rolling(self.vol_window)
             .std()
             .shift(1)
         )
-
-        # Target daily dollar vol for this pair
+ 
         target_dollar_vol = self.target_vol * capital_per_pair
-
-        # Position size scales +- 1 signal into dollar normal
         position_size = target_dollar_vol / spread_vol.replace(0, np.nan)
         position_size = position_size.fillna(0)
-
+ 
         dollar_pos = (signal * position_size).shift(1).fillna(0)
-
         pnl = dollar_pos * spread_changes
-
         turnover = dollar_pos.diff().abs().fillna(0)
         pnl -= self.cost * turnover
-
+ 
         return pnl.rename("pnl")
     
     # ------------------------------------------------------------
@@ -125,39 +143,44 @@ class MultiPairBacktest:
     # ------------------------------------------------------------
 
     def run_portfolio(
-            self,
-            spreads: dict[str, pd.Series],
-            regime_probas: Optional[dict[str, pd.Series]] = None
-        ):
+        self,
+        spreads: dict[str, pd.Series],
+        regime_probas: Optional[dict[str, pd.Series]] = None,
+        adaptive_thresholds: Optional["AdaptiveThresholds"] = None
+    ):
         """
-        Combine per-pair dollar PnL into a portfolio equity curve.
+        Parameters
+        ----------
+        spreads : dict pair -> spread Series
+        regime_probas : optional dict pair -> P(MR) Series
+        adaptive_thresholds : optional single AdaptiveThresholds instance
  
         Returns
         -------
-        portfolio_returns : pd.Series  — fractional returns vs initial_capital
-        equity_curve      : pd.Series  — dollar equity curve
-        pnl_df            : pd.DataFrame — individual pair dollar PnL columns
-        allocation        : dict - capital allocated per pair
+        portfolio_returns, equity_curve, pnl_df, allocation
         """
         n_pairs = len(spreads)
         capital_per_pair = self.initial_capital / n_pairs
-
         allocation = {name: capital_per_pair for name in spreads}
-
+ 
         print(f"  Capital per pair : £{capital_per_pair:,.2f}  "
               f"({n_pairs} pairs, target vol {self.target_vol:.1%}/day)")
-
+ 
         pnl_dict = {}
         for name, spread in spreads.items():
             rp = regime_probas.get(name) if regime_probas else None
-            pnl_dict[name] = self.run_pair(spread, capital_per_pair, rp)
-
+ 
+            # Resolve adaptive thresholds
+            if isinstance(adaptive_thresholds, dict):
+                at = adaptive_thresholds.get(name)
+            else:
+                at = adaptive_thresholds
+ 
+            pnl_dict[name] = self.run_pair(spread, capital_per_pair, rp, at)
+ 
         pnl_df = pd.concat(pnl_dict, axis=1).fillna(0)
  
-        # Portfolio PnL = sum of dollar PnLs (all on same scale)
         portfolio_pnl = pnl_df.sum(axis=1)
- 
-        # Fractional returns and equity curve
         portfolio_returns = portfolio_pnl / self.initial_capital
         equity_curve = self.initial_capital * (1 + portfolio_returns).cumprod()
  
