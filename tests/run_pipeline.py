@@ -14,6 +14,7 @@ from data.loader import MarketDataLoader
 from src.pairs.screening_pipeline import PairScreeningPipeline
 from src.pairs.ranking import PairRanker
 from src.backtest.multi_pair_portfolio import MultiPairBacktest
+from src.backtest.portfolio_weighter import PortfolioWeighter
 from src.models.rolling_spread import RollingSpreadModel
 from src.models.kalman_spread import KalmanSpreadModel
 from src.models.regime import RegimeDetector
@@ -45,6 +46,11 @@ HMM_INIT_WINDOW = 120
 HMM_TRAIN_WIN = 252
 HMM_REFIT = 60
 HMM_THRESHOLD = 0.5
+
+MAX_SCALE       = 3.0
+WEIGHT_METHOD   = "inv_vol"
+COV_WINDOW      = 120
+REBAL_EVERY     = 21
 
 # Restrict to within-sector
 # Pass None here to revert to unconstrained screening
@@ -87,7 +93,7 @@ def print_comparison(label_a, label_b, sum_a, sum_b, ret_a, ret_b, eq_a, eq_b):
     print(f"  {'Sharpe':<25} {sum_a['sharpe_ratio']:>14.4f} {sum_b['sharpe_ratio']:>14.4f}  "
           f"{delta(sum_b['sharpe_ratio'], sum_a['sharpe_ratio'])}")
     print(f"  {'Max Drawdown':<25} {sum_a['max_drawdown']:>13.2%} {sum_b['max_drawdown']:>13.2%}  "
-          f"{delta(sum_b['max_drawdown'], sum_a['max_drawdown'], pct=True, higher=False)}")
+          f"{delta(sum_b['max_drawdown'], sum_a['max_drawdown'], pct=True, higher=True)}")
     print(f"  {'Win Rate':<25} {sum_a['win_rate']:>13.2%} {sum_b['win_rate']:>13.2%}  "
           f"{delta(sum_b['win_rate'], sum_a['win_rate'], pct=True)}")
     print(f"  {'Profit Factor':<25} {sum_a['profit_factor']:>14.4f} {sum_b['profit_factor']:>14.4f}  "
@@ -194,63 +200,110 @@ for pair in top["pair"]:
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 header("4. Running multi-pair backtest")
  
-bt = MultiPairBacktest(
-    cost=COST_BPS,
-    initial_capital=INITIAL_CAPITAL,
-    vol_window=ROLLING_WINDOW,
-    signal_window=ROLLING_WINDOW,
-    target_vol=TARGET_VOL,
-    regime_threshold=HMM_THRESHOLD,
-    max_scale=3.0
+weighter = PortfolioWeighter(
+    method=WEIGHT_METHOD,
+    cov_window=COV_WINDOW,
+    rebal_every=REBAL_EVERY
 )
+ 
+bt_baseline = MultiPairBacktest(
+    cost=COST_BPS, initial_capital=INITIAL_CAPITAL,
+    vol_window=ROLLING_WINDOW, signal_window=ROLLING_WINDOW,
+    target_vol=TARGET_VOL,
+    max_scale=1.0
+)
+ 
+bt_kalman = MultiPairBacktest(
+    cost=COST_BPS, initial_capital=INITIAL_CAPITAL,
+    vol_window=ROLLING_WINDOW, signal_window=ROLLING_WINDOW,
+    target_vol=TARGET_VOL,
+    max_scale=1.0
+)
+
+bt_kalman_plus = MultiPairBacktest(
+    cost=COST_BPS, initial_capital=INITIAL_CAPITAL,
+    vol_window=ROLLING_WINDOW, signal_window=ROLLING_WINDOW,
+    target_vol=TARGET_VOL,
+    max_scale=MAX_SCALE
+)
+ 
+print(f"  Baseline  : Rolling OLS | binary ±1  | equal weights")
+print(f"  Kalman    : Kalman      | binary ±1  | equal weights")
+print(f"  Kalman+ : Kalman      | continuous | {WEIGHT_METHOD} weights")
+print(f"\n  max_scale  = {MAX_SCALE}  (Position scales with |z|/entry_z)")
+print(f"  weighting  = {WEIGHT_METHOD}  (inv-vol across pairs)")
+print(f"  cov_window = {COV_WINDOW} bars  rebal_every = {REBAL_EVERY} bars")
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# 5. Run all backtests
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+header("5. Running backtests")
+ 
 metrics = PerformanceMetrics()
  
-print("\n  Running baseline (Rolling OLS, no regime filter)...")
-b_ret, b_eq, b_pnl, _ = bt.run_portfolio(rolling_spreads)
- 
-print("\n  Running Phase 1 (Kalman, no regime filter)...")
-k_ret, k_eq, k_pnl, _ = bt.run_portfolio(kalman_spreads)
- 
-print("\n  Running Phase 2 (Kalman + HMM regime filter)...")
-h_ret, h_eq, h_pnl, _ = bt.run_portfolio(kalman_spreads, regime_probas=regime_probas)
- 
-b_sum = metrics.summary(b_ret)
-k_sum = metrics.summary(k_ret)
-h_sum = metrics.summary(h_ret)
+print("\n  Running Baseline (Rolling OLS, binary, equal)...")
+b_ret, b_eq, b_pnl, b_wts = bt_baseline.run_portfolio(rolling_spreads)
 
-
-# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# Performance metrics
-# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-header("5. Performance metrics")
  
-subheader("Kalman vs Baseline (Rolling OLS)")
+print("\n  Running (Kalman, binary, equal)...")
+k_ret, k_eq, k_pnl, k_wts = bt_kalman.run_portfolio(kalman_spreads)
+
+ 
+print("\n  Running (Kalman, continuous, inv-vol)...")
+p3_ret, p3_eq, p3_pnl, p3_wts = bt_kalman_plus.run_portfolio(
+    kalman_spreads,
+    portfolio_weighter=weighter
+)
+ 
+b_sum  = metrics.summary(b_ret)
+k_sum  = metrics.summary(k_ret)
+p3_sum = metrics.summary(p3_ret)
+ 
+subheader("Portfolio weights (last 5 bars)")
+print(p3_wts.tail().to_string(float_format=lambda x: f"{x:.4f}"))
+ 
+subheader("Per-pair PnL")
+for col in p3_pnl.columns:
+    p = p3_pnl[col]
+    print(f"  {col:<15}  total=£{p.sum():>+10,.2f}  "
+          f"vol=£{p.std():>8,.2f}  active_days={int((p != 0).sum())}")
+ 
+ 
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# 6. Performance comparison
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+header("6. Performance comparison")
+ 
+subheader("Kalman vs Baseline")
 print_comparison("Baseline", "Kalman", b_sum, k_sum, b_ret, k_ret, b_eq, k_eq)
  
-subheader("Kalman+HMM vs Kalman")
-print_comparison("Kalman", "Kalman+HMM", k_sum, h_sum, k_ret, h_ret, k_eq, h_eq)
+subheader("Kalman+ vs Kalman")
+print_comparison("Kalman", "Kalman+", k_sum, p3_sum, k_ret, p3_ret, k_eq, p3_eq)
  
-subheader("Kalman+HMM vs Baseline")
-print_comparison("Baseline", "Kalman+HMM", b_sum, h_sum, b_ret, h_ret, b_eq, h_eq)
+subheader("Kalman+ vs Baseline")
+print_comparison("Baseline", "Kalman+", b_sum, p3_sum, b_ret, p3_ret, b_eq, p3_eq)
  
 subheader("Quarterly equity curve — all three strategies")
-b_qtr = pd.DataFrame({"eq": b_eq}).resample("QE").last().pct_change().rename(columns={"eq": "Baseline"})
-k_qtr = pd.DataFrame({"eq": k_eq}).resample("QE").last().pct_change().rename(columns={"eq": "Kalman"})
-h_qtr = pd.DataFrame({"eq": h_eq}).resample("QE").last().pct_change().rename(columns={"eq": "K+HMM"})
-qtr = pd.concat([b_qtr, k_qtr, h_qtr], axis=1)
+b_qtr  = pd.DataFrame({"eq": b_eq}).resample("QE").last().pct_change()
+k_qtr  = pd.DataFrame({"eq": k_eq}).resample("QE").last().pct_change()
+p3_qtr = pd.DataFrame({"eq": p3_eq}).resample("QE").last().pct_change()
  
-print(f"\n  {'Quarter':<12} {'Baseline':>10} {'Kalman':>10} {'K+HMM':>10}")
+print(f"\n  {'Quarter':<12} {'Baseline':>10} {'Kalman':>10} {'K+':>10}")
 print(f"  {THIN}")
-for date, row in qtr.iterrows():
+for date in b_qtr.index:
     def fmt(v):
-        return f"{v:>+9.2%}" if not pd.isna(v) else f"{'—':>10}"
-    print(f"  {str(date.date()):<12} {fmt(row['Baseline'])} {fmt(row['Kalman'])} {fmt(row['K+HMM'])}")
+        return f"{v['eq']:>+9.2%}" if not pd.isna(v["eq"]) else f"{'—':>10}"
+    print(f"  {str(date.date()):<12} "
+          f"{fmt(b_qtr.loc[date])} "
+          f"{fmt(k_qtr.loc[date])} "
+          f"{fmt(p3_qtr.loc[date])}")
  
-print(f"\n  {'':12} {'Baseline':>14} {'Kalman':>14} {'K+HMM':>14}")
+print(f"\n  {'':12} {'Baseline':>14} {'Kalman':>14} {'K+':>14}")
 print(f"  {'End capital':<12} "
       f"£{b_eq.iloc[-1]:>12,.2f} "
       f"£{k_eq.iloc[-1]:>12,.2f} "
-      f"£{h_eq.iloc[-1]:>12,.2f}")
+      f"£{p3_eq.iloc[-1]:>12,.2f}")
  
 print(f"\n{SEPARATOR}")
 print("  Pipeline run complete.")

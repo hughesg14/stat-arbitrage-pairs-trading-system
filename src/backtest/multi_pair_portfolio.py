@@ -4,6 +4,7 @@ from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from src.models.adaptive_thresholds import AdaptiveThresholds
+    from src.backtest.portfolio_weighter import PortfolioWeighter
 
 class MultiPairBacktest:
     """
@@ -158,7 +159,8 @@ class MultiPairBacktest:
         self,
         spreads: dict[str, pd.Series],
         regime_probas: Optional[dict[str, pd.Series]] = None,
-        adaptive_thresholds: Optional["AdaptiveThresholds"] = None
+        adaptive_thresholds: Optional["AdaptiveThresholds"] = None,
+        portfolio_weighter: Optional["PortfolioWeighter"] = None
     ):
         """
         Parameters
@@ -166,14 +168,14 @@ class MultiPairBacktest:
         spreads : dict pair -> spread Series
         regime_probas : optional dict pair -> P(MR) Series
         adaptive_thresholds : optional single AdaptiveThresholds instance
- 
+        portfolio_weighter : optional PortfolioWeighter instance
+        
         Returns
         -------
-        portfolio_returns, equity_curve, pnl_df, allocation
+        portfolio_returns, equity_curve, pnl_df, weights_df
         """
         n_pairs = len(spreads)
         capital_per_pair = self.initial_capital / n_pairs
-        allocation = {name: capital_per_pair for name in spreads}
  
         print(f"  Capital per pair : £{capital_per_pair:,.2f}  "
               f"({n_pairs} pairs, target vol {self.target_vol:.1%}/day)")
@@ -188,11 +190,20 @@ class MultiPairBacktest:
                   else adaptive_thresholds)
  
             pnl_dict[name] = self.run_pair(spread, capital_per_pair, rp, at)
- 
+
         pnl_df = pd.concat(pnl_dict, axis=1).fillna(0)
+
+        if portfolio_weighter is not None:
+            weights_df = portfolio_weighter.compute_weights(pnl_df)
+        else:
+            weights_df = pd.DataFrame(
+                np.full(pnl_df.shape, 1.0 / n_pairs),
+                index=pnl_df.index,
+                columns=pnl_df.columns
+            )
  
-        portfolio_pnl = pnl_df.sum(axis=1)
+        portfolio_pnl = (pnl_df * weights_df).sum(axis=1)
         portfolio_returns = portfolio_pnl / self.initial_capital
         equity_curve = self.initial_capital * (1 + portfolio_returns).cumprod()
  
-        return portfolio_returns, equity_curve, pnl_df, allocation
+        return portfolio_returns, equity_curve, pnl_df, weights_df

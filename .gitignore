@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
-
+test.py
 # Virtual environments
 venv/
 .env/
